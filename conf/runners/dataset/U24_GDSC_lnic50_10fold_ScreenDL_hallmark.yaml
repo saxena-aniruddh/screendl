@@ -1,0 +1,33 @@
+name: U24_GDSC_lnic50_10fold_ScreenDL_hallmark
+
+dir: /scratch/ucgd/lustre-labs/marth/scratch/u1521317/U24_ITCR_Grant/data/GDSC_lnic50_10fold_ScreenDL_hallmark
+
+split:
+  dir: "${dataset.dir}/splits"
+  name: ""
+  id: 1
+
+sources:
+  labels: "${dataset.dir}/LabelsLogIC50.csv"
+  cell_meta: "${dataset.dir}/MetaSampleAnnotations.csv"
+  drug_meta: "${dataset.dir}/MetaDrugAnnotations.csv"
+  screendl:
+    exp: "${dataset.dir}/ScreenDL/FeatureGeneExpression.csv"
+    mol: "${dataset.dir}/ScreenDL/FeatureMorganFingerprints.csv"
+
+preprocess:
+  norm: "grouped"
+  norm_exp: "between"
+
+distill:
+  enabled: false
+  soft_labels: null
+  cell_col: null
+  drug_col: null
+  value_col: null
+  filter_col: null
+  filter_value: null
+  missing_policy: error
+
+output:
+  save: false

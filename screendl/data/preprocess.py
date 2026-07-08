@@ -21,7 +21,7 @@ if t.TYPE_CHECKING:
     from cdrpy.datasets import Dataset
 
 
-NormMethod = t.Literal["between", "within"]
+NormMethod = t.Literal["between", "within", "none"]
 
 
 def _maybe_transform_df(
@@ -58,6 +58,7 @@ def normalize_feat_dfs(
     norm_method
         "between": fit StandardScaler on training rows and apply to all sets.
         "within": z-score each row independently.
+        "none": leave expression values unchanged (for pre-normalized inputs).
 
     Returns
     -------
@@ -88,10 +89,13 @@ def normalize_feat_dfs(
         v_df = _maybe_transform_df(v_df, transform_within)
         e_df = _maybe_transform_df(e_df, transform_within)
 
+    elif norm_method == "none":
+        pass
+
     else:
         raise ValueError(
             f"Invalid feature normalization method: {norm_method!r}. "
-            "Expected one of {'between', 'within'}."
+            "Expected one of {'between', 'within', 'none'}."
         )
 
     return t_df, v_df, e_df, scaler
@@ -336,6 +340,58 @@ def normalize_cell_feature(
     return scaler
 
 
+def normalize_cell_feature_independent(
+    train_ds: Dataset,
+    val_ds: Dataset | None = None,
+    test_ds: Dataset | None = None,
+    *,
+    feature_name: str,
+    norm_method: str,
+) -> dict[str, SklearnObject | None]:
+    """Normalize GDSC and PDMC/PDXO expression with separate fitted scalers."""
+    if feature_name not in train_ds.cell_encoders:
+        return {"gdsc": None, "pdmc": None}
+
+    enc: PandasEncoder = train_ds.cell_encoders[feature_name]
+
+    train_ids = _unique_ids(train_ds)
+    val_ids = _unique_ids(val_ds)
+    test_ids = _unique_ids(test_ds)
+
+    train_df = enc.data.loc[train_ids].copy()
+    val_df = enc.data.loc[val_ids].copy() if val_ids else None
+    test_df = enc.data.loc[test_ids].copy() if test_ids else None
+
+    train_df, val_df, _, gdsc_scaler = normalize_feat_dfs(
+        train_df,
+        val_df,
+        None,
+        norm_method=norm_method,
+    )
+    test_df, _, _, pdmc_scaler = normalize_feat_dfs(
+        test_df,
+        None,
+        None,
+        norm_method=norm_method,
+    )
+
+    parts = [train_df]
+    if val_df is not None:
+        parts.append(val_df)
+    if test_df is not None:
+        parts.append(test_df)
+
+    enc.data = pd.concat(parts, axis=0).copy()
+
+    if val_ds is not None and feature_name in val_ds.cell_encoders:
+        val_ds.cell_encoders[feature_name].data = enc.data
+
+    if test_ds is not None and feature_name in test_ds.cell_encoders:
+        test_ds.cell_encoders[feature_name].data = enc.data
+
+    return {"gdsc": gdsc_scaler, "pdmc": pdmc_scaler}
+
+
 def preprocess_screendl_datasets(
     train_ds: Dataset,
     val_ds: Dataset | None = None,
@@ -390,6 +446,7 @@ def preprocess_pdmc_screendl_datasets(
     pdmc_ds: Dataset,
     *,
     exp_norm_method: str = "between",
+    independent_exp_norm: bool = False,
     keep_pdmc_only_drugs: t.Any = None,
     min_pdmcs_per_drug: int | None = None,
     normalize_cnv: bool = True,
@@ -398,7 +455,8 @@ def preprocess_pdmc_screendl_datasets(
     """Normalize cell-line + PDMC/PDXO datasets.
 
     Preserves the original PDMC/PDXO behavior:
-    - feature scalers fit on train_cell_ds cells
+    - feature scalers fit on train_cell_ds cells (GDSC path), or separately on
+      GDSC and PDMC/PDXO when independent_exp_norm=True
     - feature scalers applied to val_cell_ds and pdmc_ds cells
     - PDMC/PDXO drugs filtered after feature normalization
     - train/val cell-line responses normalized together
@@ -406,13 +464,24 @@ def preprocess_pdmc_screendl_datasets(
     """
     feature_scalers: dict[str, SklearnObject | None] = {}
 
-    feature_scalers["exp"] = normalize_cell_feature(
-        train_cell_ds,
-        val_cell_ds,
-        pdmc_ds,
-        feature_name="exp",
-        norm_method=exp_norm_method,
-    )
+    if independent_exp_norm:
+        exp_scalers = normalize_cell_feature_independent(
+            train_cell_ds,
+            val_cell_ds,
+            pdmc_ds,
+            feature_name="exp",
+            norm_method=exp_norm_method,
+        )
+        feature_scalers["exp"] = exp_scalers["gdsc"]
+        feature_scalers["exp_pdmc"] = exp_scalers["pdmc"]
+    else:
+        feature_scalers["exp"] = normalize_cell_feature(
+            train_cell_ds,
+            val_cell_ds,
+            pdmc_ds,
+            feature_name="exp",
+            norm_method=exp_norm_method,
+        )
 
     if normalize_cnv and "cnv" in train_cell_ds.cell_encoders:
         feature_scalers["cnv"] = normalize_cell_feature(

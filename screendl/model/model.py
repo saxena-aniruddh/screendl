@@ -519,11 +519,12 @@ def _ensure_named_output(
     *,
     name: str,
 ) -> t.Any:
-    """Wrap tensor in an Identity layer only if it is not already named."""
+    """Wrap tensor in a no-op layer only if it is not already named."""
     if _source_layer_name(tensor) == name:
         return tensor
 
-    return layers.Identity(name=name)(tensor)
+    # Keras 2.11 in this environment does not expose `layers.Identity`.
+    return layers.Lambda(lambda x: x, name=name)(tensor)
 
 
 def add_function_auxiliary_heads(

@@ -1,0 +1,62 @@
+defaults:
+  - dataset: PediatricBC_GDSC_auc_tumor_normalized_hallmark_Pt3and12Clusters
+  - model: ScreenDL
+  - _self_
+
+_project_root_: /scratch/ucgd/lustre-labs/marth/scratch/u1521317/U24_ITCR_Grant
+_experiment_: ${_project_root_}/outputs/experiments/pediatric_bc_pdxo_validation_tumor_normalized_hallmark_Pt3and12Clusters_PDXO_GDSC_independent_normalization
+
+hydra:
+  run:
+    dir: ${_experiment_}/${dataset.name}/${model.name}/runs/${now:%Y-%m-%d}_${now:%H-%M-%S}
+  job:
+    chdir: true
+
+dataset:
+  preprocess:
+    norm_exp: between
+    independent_exp_norm: true
+
+xfer:
+  hyper:
+    epochs: 30
+    batch_size: 256
+    learning_rate: 1e-4
+    weight_decay: 1e-2
+    frozen_layer_prefixes: null
+    frozen_layer_names:
+      - exp_mlp_1
+      - mol_mlp_1
+      - mol_mlp_2
+    aux:
+      enabled: true
+      drug_n_components: 16
+      cell_n_components: 16
+      drug_loss_weight: 0.001
+      cell_loss_weight: 0.001
+      extract_response_model: true
+      seed: 1441
+
+screenahead:
+  opt:
+    seed: 1771
+    n_drugs: 10
+    na_thresh: null
+    selector: principal
+    exclude_drugs: null
+  hyper:
+    learning_rate: 1e-4
+    batch_size: null
+    epochs: 20
+    frozen_layer_prefixes:
+      - mol
+      - exp
+    frozen_layer_names: null
+
+experiment:
+  min_pdmcs_per_drug: null
+  keep_pdmc_only_drugs: all
+  background_correction: false
+
+output:
+  log: logs

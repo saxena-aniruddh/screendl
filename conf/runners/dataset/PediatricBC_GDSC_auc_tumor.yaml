@@ -1,0 +1,23 @@
+name: PediatricBC_GDSC_auc_tumor
+
+dir: /scratch/ucgd/lustre-labs/marth/scratch/u1521317/U24_ITCR_Grant/data/ScreenDL_Brain_cancer/PediatricBC_GDSC_auc_data_package_tumor
+
+split:
+  dir: "${dataset.dir}/splits"
+  name: ""
+  id: 1
+
+sources:
+  labels: "${dataset.dir}/LabelsLogIC50.csv"
+  cell_meta: "${dataset.dir}/MetaSampleAnnotations.csv"
+  drug_meta: "${dataset.dir}/MetaDrugAnnotations.csv"
+  screendl:
+    exp: "${dataset.dir}/ScreenDL/FeatureGeneExpression.csv"
+    mol: "${dataset.dir}/ScreenDL/FeatureMorganFingerprints.csv"
+
+preprocess:
+  norm: "grouped"
+  norm_exp: "between"
+
+output:
+  save: false

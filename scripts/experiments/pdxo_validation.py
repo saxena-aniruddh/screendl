@@ -110,6 +110,9 @@ def data_preprocessor(
         val_cell_ds,
         pdmc_ds,
         exp_norm_method=cfg.dataset.preprocess.norm_exp,
+        independent_exp_norm=bool(
+            getattr(cfg.dataset.preprocess, "independent_exp_norm", False)
+        ),
         keep_pdmc_only_drugs=cfg.experiment.keep_pdmc_only_drugs,
         min_pdmcs_per_drug=cfg.experiment.min_pdmcs_per_drug,
         normalize_cnv=True,

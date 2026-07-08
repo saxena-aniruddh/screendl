@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import typing as t
 
 from cdrpy.datasets import Dataset
@@ -10,6 +11,8 @@ from cdrpy.datasets import Dataset
 from screendl.screenahead import DrugSelectorType
 
 log = logging.getLogger(__name__)
+
+_CLUSTER_PATTERN = re.compile(r"^(Pt\d+)_cluster\d+$")
 
 
 def get_id_prefix(pdmc_id: str) -> str:
@@ -20,8 +23,10 @@ def get_id_prefix(pdmc_id: str) -> str:
         return pdmc_id[:7]
     elif pdmc_id.startswith("TOW"):
         return pdmc_id[:5]
-    else:
-        return pdmc_id
+    cluster_match = _CLUSTER_PATTERN.match(pdmc_id)
+    if cluster_match:
+        return cluster_match.group(1)
+    return pdmc_id
 
 
 def loo_split_generator(
@@ -49,7 +54,9 @@ def loo_split_generator(
         if ":AUG" in test_id:
             continue
         id_prefix = get_id_prefix(test_id)
-        train_ids = [x for x in pdmc_ids if not str(x).startswith(id_prefix)]
+        # Match by prefix group (HCI/BCM/TOW siblings), not substring prefix.
+        # startswith("Pt1") would wrongly drop Pt10–Pt17 when holding out Pt1.
+        train_ids = [x for x in pdmc_ids if get_id_prefix(x) != id_prefix]
         train_ds = D.select_cells(train_ids, name="train")
         test_ds = D.select_cells([test_id], name="test")
         yield train_ds, test_ds

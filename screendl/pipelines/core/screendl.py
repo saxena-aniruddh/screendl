@@ -89,6 +89,8 @@ def preprocess_dataset(
         exp_enc.data = exp_enc.data.transform(
             lambda row: stats.zscore(row, ddof=0), axis=1
         )
+    elif exp_norm_method == "none":
+        pass
     else:
         raise ValueError(f"Invalid expression normalization method: {exp_norm_method}")
 

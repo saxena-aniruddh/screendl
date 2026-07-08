@@ -107,6 +107,136 @@ def data_splitter(
     )
 
 
+def _first_existing_col(df: pd.DataFrame, candidates: t.Iterable[str]) -> str | None:
+    """Return the first candidate column found in a DataFrame."""
+    for col in candidates:
+        if col in df.columns:
+            return col
+    return None
+
+
+def _read_soft_label_table(
+    path: str | Path,
+    *,
+    cell_col: str | None = None,
+    drug_col: str | None = None,
+    value_col: str | None = None,
+    filter_col: str | None = None,
+    filter_value: str | None = None,
+) -> pd.Series:
+    """Load soft labels as a Series indexed by (cell_id, drug_id)."""
+    soft_df = pd.read_csv(path)
+
+    if filter_col is not None:
+        if filter_col not in soft_df.columns:
+            raise ValueError(f"Soft-label file is missing filter column {filter_col!r}.")
+        soft_df = soft_df.loc[soft_df[filter_col].astype(str) == str(filter_value)].copy()
+        if soft_df.empty:
+            raise ValueError(
+                f"Soft-label file has no rows after filtering "
+                f"{filter_col!r} == {filter_value!r}."
+            )
+
+    resolved_cell_col = cell_col or _first_existing_col(
+        soft_df, ("cell_id", "tumor_id", "model_id", "sample_id")
+    )
+    resolved_drug_col = drug_col or _first_existing_col(soft_df, ("drug_id", "drug"))
+    resolved_value_col = value_col or _first_existing_col(
+        soft_df, ("soft_label", "y_soft", "teacher_label", "teacher_pred", "y_pred", "label")
+    )
+
+    if resolved_cell_col and resolved_drug_col and resolved_value_col:
+        cols = [resolved_cell_col, resolved_drug_col, resolved_value_col]
+        soft_long = soft_df.loc[:, cols].copy()
+        soft_long.columns = ["cell_id", "drug_id", "label"]
+    else:
+        # Wide format: one row per cell and one column per drug.
+        wide_cell_col = cell_col or _first_existing_col(
+            soft_df, ("cell_id", "tumor_id", "model_id", "sample_id")
+        )
+        if wide_cell_col is None:
+            wide_cell_col = soft_df.columns[0]
+        soft_wide = soft_df.set_index(wide_cell_col)
+        soft_long = (
+            soft_wide.stack(dropna=True)
+            .rename("label")
+            .reset_index()
+            .rename(columns={wide_cell_col: "cell_id", "level_1": "drug_id"})
+        )
+
+    soft_long["cell_id"] = soft_long["cell_id"].astype(str)
+    soft_long["drug_id"] = soft_long["drug_id"].astype(str)
+    soft_long["label"] = pd.to_numeric(soft_long["label"], errors="coerce")
+    soft_long = soft_long.dropna(subset=["label"])
+
+    duplicated = soft_long.duplicated(subset=["cell_id", "drug_id"], keep=False)
+    if duplicated.any():
+        example = soft_long.loc[duplicated, ["cell_id", "drug_id"]].head(5)
+        raise ValueError(
+            "Soft-label file has duplicate cell/drug rows. "
+            "Use dataset.distill.filter_col/filter_value to select one model, "
+            f"or provide a unique table. Examples:\n{example.to_string(index=False)}"
+        )
+
+    return soft_long.set_index(["cell_id", "drug_id"])["label"].astype("float32")
+
+
+def apply_train_label_override(cfg: DictConfig, train_ds: Dataset) -> Dataset:
+    """Replace training labels with configured soft labels, leaving val/test untouched."""
+    if not bool(cfg_get(cfg, "dataset.distill.enabled", False)):
+        return train_ds
+
+    soft_path = cfg_get(cfg, "dataset.distill.soft_labels")
+    if soft_path is None:
+        raise ValueError(
+            "dataset.distill.enabled=true requires dataset.distill.soft_labels."
+        )
+
+    soft_labels = _read_soft_label_table(
+        soft_path,
+        cell_col=cfg_get(cfg, "dataset.distill.cell_col"),
+        drug_col=cfg_get(cfg, "dataset.distill.drug_col"),
+        value_col=cfg_get(cfg, "dataset.distill.value_col"),
+        filter_col=cfg_get(cfg, "dataset.distill.filter_col"),
+        filter_value=cfg_get(cfg, "dataset.distill.filter_value"),
+    )
+
+    train_index = pd.MultiIndex.from_frame(
+        train_ds.obs[["cell_id", "drug_id"]].astype(str)
+    )
+    replacement = soft_labels.reindex(train_index)
+    missing = replacement.isna()
+    missing_policy = str(cfg_get(cfg, "dataset.distill.missing_policy", "error"))
+
+    if missing.any():
+        n_missing = int(missing.sum())
+        if missing_policy == "error":
+            examples = train_ds.obs.loc[missing.to_numpy(), ["cell_id", "drug_id"]].head(10)
+            raise ValueError(
+                f"Missing soft labels for {n_missing} training observations. "
+                "Set dataset.distill.missing_policy=keep_hard to keep original labels "
+                f"for missing pairs. Examples:\n{examples.to_string(index=False)}"
+            )
+        if missing_policy != "keep_hard":
+            raise ValueError(
+                "dataset.distill.missing_policy must be one of {'error', 'keep_hard'}."
+            )
+
+    original = train_ds.obs["label"].copy()
+    train_ds.obs["hard_label"] = original
+    train_ds.obs["label_source"] = np.where(missing.to_numpy(), "hard", "soft")
+    train_ds.obs.loc[~missing.to_numpy(), "label"] = replacement.loc[~missing].to_numpy()
+
+    log.info(
+        "Applied ScreenDL train-label override from %s | replaced=%d | kept_hard=%d",
+        soft_path,
+        int((~missing).sum()),
+        int(missing.sum()),
+    )
+
+    return train_ds
+
+
 def data_preprocessor(
     cfg: DictConfig,
     train_dataset: Dataset,
@@ -440,6 +570,7 @@ class ScreenDLPipeline:
         if self.dataset is None:
             raise RuntimeError("Call load() before split().")
         self.train_ds, self.val_ds, self.test_ds = data_splitter(self.cfg, self.dataset)
+        self.train_ds = apply_train_label_override(self.cfg, self.train_ds)
         return self.train_ds, self.val_ds, self.test_ds
 
     def preprocess(self) -> tuple[Dataset, Dataset | None, Dataset | None]:

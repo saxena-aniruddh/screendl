@@ -70,7 +70,7 @@ def loo_split_generator(
     pdmc_ids = set(D.cell_ids)
     for test_id in pdmc_ids:
         id_prefix = get_id_prefix(test_id)
-        train_ids = [x for x in pdmc_ids if not str(x).startswith(id_prefix)]
+        train_ids = [x for x in pdmc_ids if get_id_prefix(x) != id_prefix]
         train_ds = D.select_cells(train_ids, name="train")
         test_ds = D.select_cells([test_id], name="test")
         yield train_ds, test_ds
